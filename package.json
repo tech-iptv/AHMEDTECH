@@ -6,13 +6,17 @@
   "scripts": {
     "build": "node build.js",
     "vercel-build": "node build.js",
-    "start": "npx serve ."
+    "start": "npx serve .",
+    "test": "jest",
+    "test:coverage": "jest --coverage"
   },
   "keywords": ["iptv", "user-management", "firebase", "vercel"],
   "author": "AHMEDTECH",
   "license": "MIT",
   "devDependencies": {
-    "fs-extra": "^11.1.1"
+    "fs-extra": "^11.1.1",
+    "jest": "29.7.0",
+    "jest-environment-jsdom": "29.7.0"
   },
   "engines": {
     "node": ">=16.0.0"
