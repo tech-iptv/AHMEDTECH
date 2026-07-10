@@ -24,6 +24,92 @@
 })();
 
 // ============================================
+// SHARED UI UTILITIES
+// Small helpers used across the app to remove
+// repeated DOM / modal / result-handling code.
+// ============================================
+
+// Escape HTML-sensitive characters. When escapeSlash is true the forward
+// slash is also escaped (used for text content, not for URLs).
+function escapeHtmlEntities(str, escapeSlash = false) {
+    let out = str
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#x27;');
+    if (escapeSlash) {
+        out = out.replace(/\//g, '&#x2F;');
+    }
+    return out;
+}
+
+// Show a modal by id, optionally assigning dataset values (e.g. { userId }).
+function openModal(modalId, dataset) {
+    const modal = document.getElementById(modalId);
+    if (!modal) return null;
+    if (dataset) {
+        Object.entries(dataset).forEach(([key, value]) => {
+            modal.dataset[key] = value;
+        });
+    }
+    modal.classList.add('active');
+    return modal;
+}
+
+// Hide a modal by id.
+function closeModal(modalId) {
+    const modal = document.getElementById(modalId);
+    if (modal) modal.classList.remove('active');
+    return modal;
+}
+
+// Clear the value of one or more inputs by id.
+function clearInputs(...ids) {
+    ids.forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.value = '';
+    });
+}
+
+// Reveal the shared "back to dashboard" and "logout" header controls.
+function showSectionChrome() {
+    document.getElementById('back-to-dashboard-btn').style.display = 'flex';
+    document.getElementById('header-logout-btn').style.display = 'flex';
+}
+
+// Switch between auth sections (login / register / forgot) by toggling
+// the "active" class off one section and onto another.
+function switchAuthSection(hideId, showId) {
+    const hide = document.getElementById(hideId);
+    const show = document.getElementById(showId);
+    if (hide) hide.classList.remove('active');
+    if (show) show.classList.add('active');
+}
+
+// Wire one or more buttons so that clicking any of them closes a modal.
+function wireCloseButtons(modalId, buttonIds) {
+    buttonIds.forEach(id => {
+        const btn = document.getElementById(id);
+        if (btn) btn.addEventListener('click', () => closeModal(modalId));
+    });
+}
+
+// Handle the common { success, message } result returned by managers:
+// on success optionally notify, close a modal and refresh; on failure
+// show the error message. Returns true on success.
+function handleActionResult(result, { successMessage, successTitle = 'Success', modalId, refresh } = {}) {
+    if (result && result.success) {
+        if (successMessage) notificationSystem.success(successTitle, successMessage, 3);
+        if (modalId) closeModal(modalId);
+        if (typeof refresh === 'function') refresh();
+        return true;
+    }
+    notificationSystem.error('Error', result ? result.message : 'Unknown error', 3);
+    return false;
+}
+
+// ============================================
 // ENVIRONMENT CONFIGURATION HELPER - FIXED v2
 // ============================================
 class EnvironmentConfig {
@@ -1636,25 +1722,14 @@ class SecurityManager {
 
         const div = document.createElement('div');
         div.textContent = input;
-        return div.innerHTML
-            .replace(/&/g, '&amp;')
-            .replace(/</g, '&lt;')
-            .replace(/>/g, '&gt;')
-            .replace(/"/g, '&quot;')
-            .replace(/'/g, '&#x27;')
-            .replace(/\//g, '&#x2F;');
+        return escapeHtmlEntities(div.innerHTML, true);
     }
 
     sanitizeURL(url) {
         if (typeof url !== 'string') {
             return url;
         }
-        return url
-            .replace(/&/g, '&amp;')
-            .replace(/</g, '&lt;')
-            .replace(/>/g, '&gt;')
-            .replace(/"/g, '&quot;')
-            .replace(/'/g, '&#x27;');
+        return escapeHtmlEntities(url);
     }
 
     sanitizeObject(obj) {
@@ -4472,8 +4547,7 @@ function hideAllSections() {
 function showTicketSection() {
     hideAllSections();
     ticketSection.style.display = 'block';
-    document.getElementById('back-to-dashboard-btn').style.display = 'flex';
-    document.getElementById('header-logout-btn').style.display = 'flex';
+    showSectionChrome();
 
     updateTicketsList();
 }
@@ -4602,8 +4676,7 @@ function updateIPTVAppsCards() {
 function showIPTVAppsSection() {
     hideAllSections();
     document.getElementById('iptv-apps-section').style.display = 'block';
-    document.getElementById('back-to-dashboard-btn').style.display = 'flex';
-    document.getElementById('header-logout-btn').style.display = 'flex';
+    showSectionChrome();
 
     updateIPTVAppsCards();
     updateIPTVAppsAddButton();
@@ -4624,9 +4697,8 @@ function openAddAppModal() {
         return;
     }
 
-    document.getElementById('add-app-name').value = '';
-    document.getElementById('add-app-url').value = '';
-    document.getElementById('addAppModal').classList.add('active');
+    clearInputs('add-app-name', 'add-app-url');
+    openModal('addAppModal');
 }
 
 function openEditAppModal(appId) {
@@ -4644,7 +4716,7 @@ function openEditAppModal(appId) {
     document.getElementById('edit-app-id').value = app.id;
     document.getElementById('edit-app-name').value = app.name;
     document.getElementById('edit-app-url').value = app.downloadUrl;
-    document.getElementById('editAppModal').classList.add('active');
+    openModal('editAppModal');
 }
 
 function openDeleteAppModal(appId) {
@@ -4675,8 +4747,7 @@ function openDeleteAppModal(appId) {
         </div>
     `;
 
-    document.getElementById('deleteAppModal').dataset.appId = appId;
-    document.getElementById('deleteAppModal').classList.add('active');
+    openModal('deleteAppModal', { appId });
 }
 
 function saveNewApp() {
@@ -4685,13 +4756,11 @@ function saveNewApp() {
 
     const result = iptvAppsManager.addApp(name, url);
 
-    if (result.success) {
-        notificationSystem.success('Success', 'IPTV App added successfully', 3);
-        document.getElementById('addAppModal').classList.remove('active');
-        updateIPTVAppsCards();
-    } else {
-        notificationSystem.error('Error', result.message, 3);
-    }
+    handleActionResult(result, {
+        successMessage: 'IPTV App added successfully',
+        modalId: 'addAppModal',
+        refresh: updateIPTVAppsCards
+    });
 }
 
 function saveEditApp() {
@@ -4701,13 +4770,11 @@ function saveEditApp() {
 
     const result = iptvAppsManager.editApp(appId, { name, downloadUrl: url });
 
-    if (result.success) {
-        notificationSystem.success('Success', 'IPTV App updated successfully', 3);
-        document.getElementById('editAppModal').classList.remove('active');
-        updateIPTVAppsCards();
-    } else {
-        notificationSystem.error('Error', result.message, 3);
-    }
+    handleActionResult(result, {
+        successMessage: 'IPTV App updated successfully',
+        modalId: 'editAppModal',
+        refresh: updateIPTVAppsCards
+    });
 }
 
 function confirmDeleteApp() {
@@ -4715,13 +4782,11 @@ function confirmDeleteApp() {
 
     const result = iptvAppsManager.deleteApp(appId);
 
-    if (result.success) {
-        notificationSystem.success('Success', 'IPTV App deleted successfully', 3);
-        document.getElementById('deleteAppModal').classList.remove('active');
-        updateIPTVAppsCards();
-    } else {
-        notificationSystem.error('Error', result.message, 3);
-    }
+    handleActionResult(result, {
+        successMessage: 'IPTV App deleted successfully',
+        modalId: 'deleteAppModal',
+        refresh: updateIPTVAppsCards
+    });
 }
 
 // ============================================
@@ -4816,8 +4881,7 @@ function createTelegramCard({ type, title, icon, value }) {
 function showTelegramSection() {
     hideAllSections();
     document.getElementById('telegram-section').style.display = 'block';
-    document.getElementById('back-to-dashboard-btn').style.display = 'flex';
-    document.getElementById('header-logout-btn').style.display = 'flex';
+    showSectionChrome();
 
     updateTelegramCards();
     updateTelegramEditButton();
@@ -4844,7 +4908,7 @@ function openEditTelegramModal() {
         document.getElementById('edit-telegram-channel').value = result.links.channel;
         document.getElementById('edit-telegram-contact').value = result.links.contact;
 
-        document.getElementById('editTelegramModal').classList.add('active');
+        openModal('editTelegramModal');
     }
 }
 
@@ -4855,13 +4919,11 @@ function saveTelegramChanges() {
 
     const result = telegramManager.updateLinks(group, channel, contact);
 
-    if (result.success) {
-        notificationSystem.success('Success', 'Telegram links updated successfully', 3);
-        document.getElementById('editTelegramModal').classList.remove('active');
-        updateTelegramCards();
-    } else {
-        notificationSystem.error('Error', result.message, 3);
-    }
+    handleActionResult(result, {
+        successMessage: 'Telegram links updated successfully',
+        modalId: 'editTelegramModal',
+        refresh: updateTelegramCards
+    });
 }
 
 // ============================================
@@ -4870,8 +4932,7 @@ function saveTelegramChanges() {
 function showSection(sectionId) {
     hideAllSections();
     document.getElementById(sectionId).style.display = 'block';
-    document.getElementById('back-to-dashboard-btn').style.display = 'flex';
-    document.getElementById('header-logout-btn').style.display = 'flex';
+    showSectionChrome();
 }
 
 function updateUsersTable() {
@@ -5254,8 +5315,7 @@ function openEditModal(userId) {
     });
 
     document.getElementById('modalTitle').textContent = 'Edit User #' + user.id;
-    document.getElementById('editUserModal').classList.add('active');
-    document.getElementById('editUserModal').dataset.userId = userId;
+    openModal('editUserModal', { userId });
 }
 
 function openDeleteModal(userId) {
@@ -5285,8 +5345,7 @@ function openDeleteModal(userId) {
         </div>
     `;
 
-    document.getElementById('deleteUserModal').classList.add('active');
-    document.getElementById('deleteUserModal').dataset.userId = userId;
+    openModal('deleteUserModal', { userId });
 }
 
 function openEditMacModal(macId) {
@@ -5300,8 +5359,7 @@ function openEditMacModal(macId) {
     document.getElementById('edit-mac-address').value = mac.macAddress;
     document.getElementById('edit-mac-expiry').value = mac.expiryDate;
 
-    document.getElementById('editMacModal').classList.add('active');
-    document.getElementById('editMacModal').dataset.macId = macId;
+    openModal('editMacModal', { macId });
 }
 
 function openDeleteMacModal(macId) {
@@ -5327,8 +5385,7 @@ function openDeleteMacModal(macId) {
         </div>
     `;
 
-    document.getElementById('deleteMacModal').classList.add('active');
-    document.getElementById('deleteMacModal').dataset.macId = macId;
+    openModal('deleteMacModal', { macId });
 }
 
 function openEditXtreamModal(xtreamId) {
@@ -5343,8 +5400,7 @@ function openEditXtreamModal(xtreamId) {
     document.getElementById('edit-xtream-password').value = '';
     document.getElementById('edit-xtream-expiry').value = xtream.expiryDate;
 
-    document.getElementById('editXtreamModal').classList.add('active');
-    document.getElementById('editXtreamModal').dataset.xtreamId = xtreamId;
+    openModal('editXtreamModal', { xtreamId });
 }
 
 function openDeleteXtreamModal(xtreamId) {
@@ -5370,38 +5426,32 @@ function openDeleteXtreamModal(xtreamId) {
         </div>
     `;
 
-    document.getElementById('deleteXtreamModal').classList.add('active');
-    document.getElementById('deleteXtreamModal').dataset.xtreamId = xtreamId;
+    openModal('deleteXtreamModal', { xtreamId });
+}
+
+// Shared handler for the ban/unban user actions which share the same
+// success/error/try-catch shape but differ only in wording.
+async function toggleUserBan(userId, { action, successTitle, verb, pastVerb }) {
+    try {
+        const result = await userManager[action](userId);
+        if (result.success) {
+            notificationSystem.success(successTitle, `User "${result.user.username}" has been ${pastVerb}`, 3);
+            updateUsersTable();
+        } else {
+            notificationSystem.error('Error', result.message, 3);
+        }
+    } catch (error) {
+        console.error(`${successTitle} error:`, error);
+        notificationSystem.error('Error', `Failed to ${verb} user: ` + (error.message || 'Unknown error'), 3);
+    }
 }
 
 async function banUser(userId) {
-    try {
-        const result = await userManager.banUser(userId);
-        if (result.success) {
-            notificationSystem.success('User Banned', `User "${result.user.username}" has been banned`, 3);
-            updateUsersTable();
-        } else {
-            notificationSystem.error('Error', result.message, 3);
-        }
-    } catch (error) {
-        console.error('Ban user error:', error);
-        notificationSystem.error('Error', 'Failed to ban user: ' + (error.message || 'Unknown error'), 3);
-    }
+    return toggleUserBan(userId, { action: 'banUser', successTitle: 'User Banned', verb: 'ban', pastVerb: 'banned' });
 }
 
 async function unbanUser(userId) {
-    try {
-        const result = await userManager.unbanUser(userId);
-        if (result.success) {
-            notificationSystem.success('User Unbanned', `User "${result.user.username}" has been unbanned`, 3);
-            updateUsersTable();
-        } else {
-            notificationSystem.error('Error', result.message, 3);
-        }
-    } catch (error) {
-        console.error('Unban user error:', error);
-        notificationSystem.error('Error', 'Failed to unban user: ' + (error.message || 'Unknown error'), 3);
-    }
+    return toggleUserBan(userId, { action: 'unbanUser', successTitle: 'User Unbanned', verb: 'unban', pastVerb: 'unbanned' });
 }
 
 function updateDateTime() {
@@ -5434,23 +5484,19 @@ updateDateTime();
 // EVENT LISTENERS - FORM SWITCHING
 // ============================================
 document.getElementById('show-register').addEventListener('click', function() {
-    document.getElementById('login-section').classList.remove('active');
-    document.getElementById('register-section').classList.add('active');
+    switchAuthSection('login-section', 'register-section');
 });
 
 document.getElementById('show-login').addEventListener('click', function() {
-    document.getElementById('register-section').classList.remove('active');
-    document.getElementById('login-section').classList.add('active');
+    switchAuthSection('register-section', 'login-section');
 });
 
 document.getElementById('show-forgot').addEventListener('click', function() {
-    document.getElementById('login-section').classList.remove('active');
-    document.getElementById('forgot-section').classList.add('active');
+    switchAuthSection('login-section', 'forgot-section');
 });
 
 document.getElementById('show-login2').addEventListener('click', function() {
-    document.getElementById('forgot-section').classList.remove('active');
-    document.getElementById('login-section').classList.add('active');
+    switchAuthSection('forgot-section', 'login-section');
 });
 
 // Role Selection
@@ -5539,13 +5585,9 @@ document.getElementById('register-btn').addEventListener('click', async function
 
     if (result.success) {
         notificationSystem.success('Success', 'Account created successfully! Please login.', 3);
-        document.getElementById('register-section').classList.remove('active');
-        document.getElementById('login-section').classList.add('active');
+        switchAuthSection('register-section', 'login-section');
 
-        document.getElementById('register-name').value = '';
-        document.getElementById('register-username').value = '';
-        document.getElementById('register-password').value = '';
-        document.getElementById('register-confirm').value = '';
+        clearInputs('register-name', 'register-username', 'register-password', 'register-confirm');
     } else {
         notificationSystem.error('Registration Failed', result.message, 3);
     }
@@ -5576,13 +5618,9 @@ document.getElementById('forgot-btn').addEventListener('click', async function()
 
     if (result.success) {
         notificationSystem.success('Success', 'Password changed successfully! Please login.', 3);
-        document.getElementById('forgot-section').classList.remove('active');
-        document.getElementById('login-section').classList.add('active');
+        switchAuthSection('forgot-section', 'login-section');
 
-        document.getElementById('forgot-username').value = '';
-        document.getElementById('forgot-old-password').value = '';
-        document.getElementById('forgot-new-password').value = '';
-        document.getElementById('forgot-confirm-password').value = '';
+        clearInputs('forgot-username', 'forgot-old-password', 'forgot-new-password', 'forgot-confirm-password');
     } else {
         notificationSystem.error('Error', result.message, 3);
     }
@@ -5649,12 +5687,12 @@ document.getElementById('telegram-card').addEventListener('click', function() {
 // ADD BUTTONS
 // ============================================
 document.getElementById('add-user-btn').addEventListener('click', function() {
-    document.getElementById('addUserModal').classList.add('active');
+    openModal('addUserModal');
 });
 
 document.getElementById('add-mac-btn').addEventListener('click', function() {
     if (macManager.canUserAddMAC()) {
-        document.getElementById('addMacModal').classList.add('active');
+        openModal('addMacModal');
     } else {
         notificationSystem.error('Permission Denied', 'You do not have permission to add MAC addresses', 3);
     }
@@ -5662,33 +5700,36 @@ document.getElementById('add-mac-btn').addEventListener('click', function() {
 
 document.getElementById('add-xtream-btn').addEventListener('click', function() {
     if (xtreamManager.canUserAddXtream()) {
-        document.getElementById('addXtreamModal').classList.add('active');
+        openModal('addXtreamModal');
     } else {
         notificationSystem.error('Permission Denied', 'You do not have permission to add Xtream accounts', 3);
     }
 });
 
-document.getElementById('add-app-btn').addEventListener('click', function() {
-    openAddAppModal();
-});
+document.getElementById('add-app-btn').addEventListener('click', openAddAppModal);
 
-document.getElementById('edit-telegram-btn').addEventListener('click', function() {
-    openEditTelegramModal();
-});
+document.getElementById('edit-telegram-btn').addEventListener('click', openEditTelegramModal);
+
+// ============================================
+// MODAL EVENT LISTENERS - CLOSE / CANCEL BUTTONS
+// ============================================
+wireCloseButtons('editUserModal', ['modalClose', 'modalCancel']);
+wireCloseButtons('addUserModal', ['addModalClose', 'addModalCancel']);
+wireCloseButtons('deleteUserModal', ['deleteModalClose', 'deleteModalCancel']);
+wireCloseButtons('addMacModal', ['addMacModalClose', 'addMacModalCancel']);
+wireCloseButtons('editMacModal', ['editMacModalClose', 'editMacModalCancel']);
+wireCloseButtons('deleteMacModal', ['deleteMacModalClose', 'deleteMacModalCancel']);
+wireCloseButtons('addXtreamModal', ['addXtreamModalClose', 'addXtreamModalCancel']);
+wireCloseButtons('editXtreamModal', ['editXtreamModalClose', 'editXtreamModalCancel']);
+wireCloseButtons('deleteXtreamModal', ['deleteXtreamModalClose', 'deleteXtreamModalCancel']);
+wireCloseButtons('addAppModal', ['addAppModalClose', 'addAppModalCancel']);
+wireCloseButtons('editAppModal', ['editAppModalClose', 'editAppModalCancel']);
+wireCloseButtons('deleteAppModal', ['deleteAppModalClose', 'deleteAppModalCancel']);
+wireCloseButtons('editTelegramModal', ['editTelegramModalClose', 'editTelegramModalCancel']);
 
 // ============================================
 // MODAL EVENT LISTENERS - USER MANAGEMENT
 // ============================================
-
-// Edit User Modal
-document.getElementById('modalClose').addEventListener('click', function() {
-    document.getElementById('editUserModal').classList.remove('active');
-});
-
-document.getElementById('modalCancel').addEventListener('click', function() {
-    document.getElementById('editUserModal').classList.remove('active');
-});
-
 document.getElementById('modalSave').addEventListener('click', async function() {
     const userId = parseInt(document.getElementById('editUserModal').dataset.userId);
     const name = document.getElementById('edit-user-name').value;
@@ -5709,22 +5750,11 @@ document.getElementById('modalSave').addEventListener('click', async function() 
 
     const result = await userManager.updateUser(userId, data);
 
-    if (result.success) {
-        notificationSystem.success('Success', 'User updated successfully', 3);
-        document.getElementById('editUserModal').classList.remove('active');
-        updateUsersTable();
-    } else {
-        notificationSystem.error('Error', result.message, 3);
-    }
-});
-
-// Add User Modal
-document.getElementById('addModalClose').addEventListener('click', function() {
-    document.getElementById('addUserModal').classList.remove('active');
-});
-
-document.getElementById('addModalCancel').addEventListener('click', function() {
-    document.getElementById('addUserModal').classList.remove('active');
+    handleActionResult(result, {
+        successMessage: 'User updated successfully',
+        modalId: 'editUserModal',
+        refresh: updateUsersTable
+    });
 });
 
 document.getElementById('addModalSave').addEventListener('click', async function() {
@@ -5747,28 +5777,13 @@ document.getElementById('addModalSave').addEventListener('click', async function
 
     const result = await userManager.register(name, username, password, role);
 
-    if (result.success) {
-        notificationSystem.success('Success', 'User created successfully', 3);
-        document.getElementById('addUserModal').classList.remove('active');
-
-        document.getElementById('add-user-name').value = '';
-        document.getElementById('add-user-username').value = '';
-        document.getElementById('add-user-password').value = '';
-        document.getElementById('add-user-confirm').value = '';
-
-        updateUsersTable();
-    } else {
-        notificationSystem.error('Error', result.message, 3);
+    if (handleActionResult(result, {
+        successMessage: 'User created successfully',
+        modalId: 'addUserModal',
+        refresh: updateUsersTable
+    })) {
+        clearInputs('add-user-name', 'add-user-username', 'add-user-password', 'add-user-confirm');
     }
-});
-
-// Delete User Modal
-document.getElementById('deleteModalClose').addEventListener('click', function() {
-    document.getElementById('deleteUserModal').classList.remove('active');
-});
-
-document.getElementById('deleteModalCancel').addEventListener('click', function() {
-    document.getElementById('deleteUserModal').classList.remove('active');
 });
 
 document.getElementById('deleteModalConfirm').addEventListener('click', async function() {
@@ -5777,13 +5792,11 @@ document.getElementById('deleteModalConfirm').addEventListener('click', async fu
     try {
         const result = await userManager.deleteUser(userId);
 
-        if (result.success) {
-            notificationSystem.success('Success', 'User deleted successfully', 3);
-            document.getElementById('deleteUserModal').classList.remove('active');
-            updateUsersTable();
-        } else {
-            notificationSystem.error('Error', result.message, 3);
-        }
+        handleActionResult(result, {
+            successMessage: 'User deleted successfully',
+            modalId: 'deleteUserModal',
+            refresh: updateUsersTable
+        });
     } catch (error) {
         console.error('Delete user error:', error);
         notificationSystem.error('Error', 'Failed to delete user: ' + (error.message || 'Unknown error'), 3);
@@ -5793,16 +5806,6 @@ document.getElementById('deleteModalConfirm').addEventListener('click', async fu
 // ============================================
 // MODAL EVENT LISTENERS - MAC MANAGEMENT
 // ============================================
-
-// Add MAC Modal
-document.getElementById('addMacModalClose').addEventListener('click', function() {
-    document.getElementById('addMacModal').classList.remove('active');
-});
-
-document.getElementById('addMacModalCancel').addEventListener('click', function() {
-    document.getElementById('addMacModal').classList.remove('active');
-});
-
 document.getElementById('addMacModalSave').addEventListener('click', function() {
     const url = document.getElementById('add-mac-url').value;
     const macAddress = document.getElementById('add-mac-address').value;
@@ -5815,27 +5818,13 @@ document.getElementById('addMacModalSave').addEventListener('click', function() 
 
     const result = macManager.addMAC(url, macAddress, expiryDate);
 
-    if (result.success) {
-        notificationSystem.success('Success', 'MAC added successfully', 3);
-        document.getElementById('addMacModal').classList.remove('active');
-
-        document.getElementById('add-mac-url').value = '';
-        document.getElementById('add-mac-address').value = '';
-        document.getElementById('add-mac-expiry').value = '';
-
-        updateFreeMACCards();
-    } else {
-        notificationSystem.error('Error', result.message, 3);
+    if (handleActionResult(result, {
+        successMessage: 'MAC added successfully',
+        modalId: 'addMacModal',
+        refresh: updateFreeMACCards
+    })) {
+        clearInputs('add-mac-url', 'add-mac-address', 'add-mac-expiry');
     }
-});
-
-// Edit MAC Modal
-document.getElementById('editMacModalClose').addEventListener('click', function() {
-    document.getElementById('editMacModal').classList.remove('active');
-});
-
-document.getElementById('editMacModalCancel').addEventListener('click', function() {
-    document.getElementById('editMacModal').classList.remove('active');
 });
 
 document.getElementById('editMacModalSave').addEventListener('click', function() {
@@ -5851,22 +5840,11 @@ document.getElementById('editMacModalSave').addEventListener('click', function()
 
     const result = macManager.editMAC(macId, { url, macAddress, expiryDate });
 
-    if (result.success) {
-        notificationSystem.success('Success', 'MAC updated successfully', 3);
-        document.getElementById('editMacModal').classList.remove('active');
-        updateFreeMACCards();
-    } else {
-        notificationSystem.error('Error', result.message, 3);
-    }
-});
-
-// Delete MAC Modal
-document.getElementById('deleteMacModalClose').addEventListener('click', function() {
-    document.getElementById('deleteMacModal').classList.remove('active');
-});
-
-document.getElementById('deleteMacModalCancel').addEventListener('click', function() {
-    document.getElementById('deleteMacModal').classList.remove('active');
+    handleActionResult(result, {
+        successMessage: 'MAC updated successfully',
+        modalId: 'editMacModal',
+        refresh: updateFreeMACCards
+    });
 });
 
 document.getElementById('deleteMacModalConfirm').addEventListener('click', async function() {
@@ -5874,28 +5852,16 @@ document.getElementById('deleteMacModalConfirm').addEventListener('click', async
 
     const result = await macManager.deleteMAC(macId);
 
-    if (result.success) {
-        notificationSystem.success('Success', 'MAC deleted successfully', 3);
-        document.getElementById('deleteMacModal').classList.remove('active');
-        updateFreeMACCards();
-    } else {
-        notificationSystem.error('Error', result.message, 3);
-    }
+    handleActionResult(result, {
+        successMessage: 'MAC deleted successfully',
+        modalId: 'deleteMacModal',
+        refresh: updateFreeMACCards
+    });
 });
 
 // ============================================
 // MODAL EVENT LISTENERS - XTREAM MANAGEMENT
 // ============================================
-
-// Add Xtream Modal
-document.getElementById('addXtreamModalClose').addEventListener('click', function() {
-    document.getElementById('addXtreamModal').classList.remove('active');
-});
-
-document.getElementById('addXtreamModalCancel').addEventListener('click', function() {
-    document.getElementById('addXtreamModal').classList.remove('active');
-});
-
 document.getElementById('addXtreamModalSave').addEventListener('click', function() {
     const url = document.getElementById('add-xtream-url').value;
     const username = document.getElementById('add-xtream-username').value;
@@ -5909,28 +5875,13 @@ document.getElementById('addXtreamModalSave').addEventListener('click', function
 
     const result = xtreamManager.addXtream(url, username, password, expiryDate);
 
-    if (result.success) {
-        notificationSystem.success('Success', 'Xtream added successfully', 3);
-        document.getElementById('addXtreamModal').classList.remove('active');
-
-        document.getElementById('add-xtream-url').value = '';
-        document.getElementById('add-xtream-username').value = '';
-        document.getElementById('add-xtream-password').value = '';
-        document.getElementById('add-xtream-expiry').value = '';
-
-        updateFreeXtreamCards();
-    } else {
-        notificationSystem.error('Error', result.message, 3);
+    if (handleActionResult(result, {
+        successMessage: 'Xtream added successfully',
+        modalId: 'addXtreamModal',
+        refresh: updateFreeXtreamCards
+    })) {
+        clearInputs('add-xtream-url', 'add-xtream-username', 'add-xtream-password', 'add-xtream-expiry');
     }
-});
-
-// Edit Xtream Modal
-document.getElementById('editXtreamModalClose').addEventListener('click', function() {
-    document.getElementById('editXtreamModal').classList.remove('active');
-});
-
-document.getElementById('editXtreamModalCancel').addEventListener('click', function() {
-    document.getElementById('editXtreamModal').classList.remove('active');
 });
 
 document.getElementById('editXtreamModalSave').addEventListener('click', function() {
@@ -5952,22 +5903,11 @@ document.getElementById('editXtreamModalSave').addEventListener('click', functio
 
     const result = xtreamManager.editXtream(xtreamId, data);
 
-    if (result.success) {
-        notificationSystem.success('Success', 'Xtream updated successfully', 3);
-        document.getElementById('editXtreamModal').classList.remove('active');
-        updateFreeXtreamCards();
-    } else {
-        notificationSystem.error('Error', result.message, 3);
-    }
-});
-
-// Delete Xtream Modal
-document.getElementById('deleteXtreamModalClose').addEventListener('click', function() {
-    document.getElementById('deleteXtreamModal').classList.remove('active');
-});
-
-document.getElementById('deleteXtreamModalCancel').addEventListener('click', function() {
-    document.getElementById('deleteXtreamModal').classList.remove('active');
+    handleActionResult(result, {
+        successMessage: 'Xtream updated successfully',
+        modalId: 'editXtreamModal',
+        refresh: updateFreeXtreamCards
+    });
 });
 
 document.getElementById('deleteXtreamModalConfirm').addEventListener('click', async function() {
@@ -5975,83 +5915,35 @@ document.getElementById('deleteXtreamModalConfirm').addEventListener('click', as
 
     const result = await xtreamManager.deleteXtream(xtreamId);
 
-    if (result.success) {
-        notificationSystem.success('Success', 'Xtream deleted successfully', 3);
-        document.getElementById('deleteXtreamModal').classList.remove('active');
-        updateFreeXtreamCards();
-    } else {
-        notificationSystem.error('Error', result.message, 3);
-    }
+    handleActionResult(result, {
+        successMessage: 'Xtream deleted successfully',
+        modalId: 'deleteXtreamModal',
+        refresh: updateFreeXtreamCards
+    });
 });
 
 // ============================================
 // MODAL EVENT LISTENERS - IPTV APPS
 // ============================================
-
-// Add App Modal
-document.getElementById('addAppModalClose').addEventListener('click', function() {
-    document.getElementById('addAppModal').classList.remove('active');
-});
-
-document.getElementById('addAppModalCancel').addEventListener('click', function() {
-    document.getElementById('addAppModal').classList.remove('active');
-});
-
-document.getElementById('addAppModalSave').addEventListener('click', function() {
-    saveNewApp();
-});
-
-// Edit App Modal
-document.getElementById('editAppModalClose').addEventListener('click', function() {
-    document.getElementById('editAppModal').classList.remove('active');
-});
-
-document.getElementById('editAppModalCancel').addEventListener('click', function() {
-    document.getElementById('editAppModal').classList.remove('active');
-});
-
-document.getElementById('editAppModalSave').addEventListener('click', function() {
-    saveEditApp();
-});
-
-// Delete App Modal
-document.getElementById('deleteAppModalClose').addEventListener('click', function() {
-    document.getElementById('deleteAppModal').classList.remove('active');
-});
-
-document.getElementById('deleteAppModalCancel').addEventListener('click', function() {
-    document.getElementById('deleteAppModal').classList.remove('active');
-});
+document.getElementById('addAppModalSave').addEventListener('click', saveNewApp);
+document.getElementById('editAppModalSave').addEventListener('click', saveEditApp);
 
 document.getElementById('deleteAppModalConfirm').addEventListener('click', async function() {
     const appId = parseInt(document.getElementById('deleteAppModal').dataset.appId);
 
     const result = await iptvAppsManager.deleteApp(appId);
 
-    if (result.success) {
-        notificationSystem.success('Success', 'IPTV App deleted successfully', 3);
-        document.getElementById('deleteAppModal').classList.remove('active');
-        updateIPTVAppsCards();
-    } else {
-        notificationSystem.error('Error', result.message, 3);
-    }
+    handleActionResult(result, {
+        successMessage: 'IPTV App deleted successfully',
+        modalId: 'deleteAppModal',
+        refresh: updateIPTVAppsCards
+    });
 });
 
 // ============================================
 // MODAL EVENT LISTENERS - TELEGRAM
 // ============================================
-
-document.getElementById('editTelegramModalClose').addEventListener('click', function() {
-    document.getElementById('editTelegramModal').classList.remove('active');
-});
-
-document.getElementById('editTelegramModalCancel').addEventListener('click', function() {
-    document.getElementById('editTelegramModal').classList.remove('active');
-});
-
-document.getElementById('editTelegramModalSave').addEventListener('click', function() {
-    saveTelegramChanges();
-});
+document.getElementById('editTelegramModalSave').addEventListener('click', saveTelegramChanges);
 
 // ============================================
 // TICKET SYSTEM EVENT LISTENERS
@@ -6461,8 +6353,7 @@ const systemSettingsManager = new SystemSettingsManager();
 function showSystemSettingsSection() {
     hideAllSections();
     document.getElementById('system-settings-section').style.display = 'block';
-    document.getElementById('back-to-dashboard-btn').style.display = 'flex';
-    document.getElementById('header-logout-btn').style.display = 'flex';
+    showSectionChrome();
 
     systemSettingsManager.updateStatistics();
     systemSettingsManager.checkAutoRotation();
