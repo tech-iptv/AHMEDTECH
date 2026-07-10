@@ -4168,7 +4168,7 @@ function updateTicketsList() {
 
         row.innerHTML = `
             <td>#${ticket.id}</td>
-            <td>${ticket.subject}</td>
+            <td>${securityManager.sanitizeInput(ticket.subject)}</td>
             <td>${ticketManager.getCategoryDisplay(ticket.category)}</td>
             <td><span class="status-badge ${ticketManager.getPriorityBadgeClass(ticket.priority)}">${ticket.priority.toUpperCase()}</span></td>
             <td><span class="status-badge ${ticketManager.getStatusBadgeClass(ticket.status)}">${ticket.status.toUpperCase()}</span></td>
