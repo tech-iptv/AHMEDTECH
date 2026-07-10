@@ -2,7 +2,7 @@
 // ENVIRONMENT VARIABLES INJECTION - OPTIMIZED
 // ============================================
 
-(function() {
+function initEnvInject() {
     'use strict';
     
     console.log('[EnvInject] Starting injection...');
@@ -135,6 +135,15 @@
     window.getEnv = function(key, defaultValue = null) {
         return window.ENV[key] || window.process.env[key] || defaultValue;
     };
-})();
+}
+
+// Auto-run in the browser; skip auto-run when required as a module for tests.
+if (typeof window !== 'undefined') {
+    initEnvInject();
+}
+
+if (typeof module !== 'undefined' && module.exports) {
+    module.exports = { initEnvInject };
+}
 
 

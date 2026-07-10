@@ -372,6 +372,11 @@ const CONFIG = {
 // Prevent modification
 Object.freeze(CONFIG);
 
+// Export for unit tests (Node/CommonJS). Ignored in the browser.
+if (typeof module !== 'undefined' && module.exports) {
+    module.exports = { CONFIG, getEnv, DEFAULT_OWNER };
+}
+
 // ============================================
 // SETUP INSTRUCTIONS
 // ============================================
