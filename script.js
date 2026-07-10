@@ -762,6 +762,7 @@ class FirebaseManager {
             }, { merge: true });
             return { success: true };
         } catch (error) {
+            console.error('[Firebase] MAC sync error:', error);
             this.queueOperation('syncMAC', macData);
             return { success: false, error: error.message };
         }
@@ -779,6 +780,7 @@ class FirebaseManager {
                         .doc(macId.toString()).delete();
             return { success: true };
         } catch (error) {
+            console.error('[Firebase] Delete MAC error:', error);
             this.queueOperation('deleteMAC', { macId });
             return { success: false, error: error.message };
         }
@@ -800,6 +802,7 @@ class FirebaseManager {
             }, { merge: true });
             return { success: true };
         } catch (error) {
+            console.error('[Firebase] Xtream sync error:', error);
             this.queueOperation('syncXtream', xtreamData);
             return { success: false, error: error.message };
         }
@@ -817,6 +820,7 @@ class FirebaseManager {
                         .doc(xtreamId.toString()).delete();
             return { success: true };
         } catch (error) {
+            console.error('[Firebase] Delete Xtream error:', error);
             this.queueOperation('deleteXtream', { xtreamId });
             return { success: false, error: error.message };
         }
@@ -838,6 +842,7 @@ class FirebaseManager {
             }, { merge: true });
             return { success: true };
         } catch (error) {
+            console.error('[Firebase] Ticket sync error:', error);
             this.queueOperation('syncTicket', ticketData);
             return { success: false, error: error.message };
         }
@@ -855,6 +860,7 @@ class FirebaseManager {
                         .doc(ticketId.toString()).delete();
             return { success: true };
         } catch (error) {
+            console.error('[Firebase] Delete ticket error:', error);
             this.queueOperation('deleteTicket', { ticketId });
             return { success: false, error: error.message };
         }
@@ -876,6 +882,7 @@ class FirebaseManager {
             }, { merge: true });
             return { success: true };
         } catch (error) {
+            console.error('[Firebase] App sync error:', error);
             this.queueOperation('syncApp', appData);
             return { success: false, error: error.message };
         }
@@ -893,6 +900,7 @@ class FirebaseManager {
                         .doc(appId.toString()).delete();
             return { success: true };
         } catch (error) {
+            console.error('[Firebase] Delete app error:', error);
             this.queueOperation('deleteApp', { appId });
             return { success: false, error: error.message };
         }
@@ -914,6 +922,7 @@ class FirebaseManager {
             }, { merge: true });
             return { success: true };
         } catch (error) {
+            console.error('[Firebase] Telegram links sync error:', error);
             this.queueOperation('syncTelegramLinks', linksData);
             return { success: false, error: error.message };
         }
@@ -959,12 +968,17 @@ class FirebaseManager {
                     item.retryCount++;
                     if (item.retryCount < 3) {
                         failedOperations.push(item);
+                    } else {
+                        console.error(`[Firebase] Dropping queued operation '${item.operation}' after ${item.retryCount} failed attempts:`, result && result.error);
                     }
                 }
             } catch (error) {
+                console.error(`[Firebase] Error processing queued operation '${item.operation}':`, error);
                 item.retryCount++;
                 if (item.retryCount < 3) {
                     failedOperations.push(item);
+                } else {
+                    console.error(`[Firebase] Dropping queued operation '${item.operation}' after ${item.retryCount} failed attempts`);
                 }
             }
         }
@@ -1270,7 +1284,9 @@ class EncryptedLogger {
                 const parsed = JSON.parse(session);
                 return parsed.userId || 'anonymous';
             }
-        } catch (e) {}
+        } catch (e) {
+            console.warn('[Security] Failed to read session id:', e);
+        }
         return 'anonymous';
     }
 
@@ -1313,7 +1329,9 @@ class EncryptedLogger {
                     allLogs = [...decrypted, ...allLogs];
                 }
             }
-        } catch (e) {}
+        } catch (e) {
+            console.warn('[Security] Failed to read stored logs:', e);
+        }
 
         if (filter.level) {
             allLogs = allLogs.filter(log => log.level === filter.level);
