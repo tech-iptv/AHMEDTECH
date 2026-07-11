@@ -93,6 +93,9 @@
                 <div class="input-group">
                     <input type="text" id="add-user-username" placeholder="Username" autocomplete="username">
                 </div>
+                <div class="input-group">
+                    <input type="email" id="add-user-email" placeholder="Email" autocomplete="email">
+                </div>
                 <div class="input-group password-input">
                     <input type="password" id="add-user-password" placeholder="Password">
                     <div class="password-toggle" data-target="add-user-password">
@@ -624,6 +627,14 @@
                         <h3 class="card-title">Ticket System</h3>
                     </div>
 
+                    <!-- Private Chat Card -->
+                    <div class="dashboard-card chat-system-card" id="chat-system-card">
+                        <div class="card-icon">
+                            <i class="fas fa-comments"></i>
+                        </div>
+                        <h3 class="card-title">Private Chat</h3>
+                    </div>
+
                     <!-- Telegram Communication Card -->
                     <div class="dashboard-card telegram-card" id="telegram-card">
                         <div class="card-icon">
@@ -1034,6 +1045,59 @@
                 </div>
             </div>
 
+            <!-- PRIVATE CHAT SECTION (End-to-End Encrypted) -->
+            <div id="chat-section" class="chat-section" style="display: none;">
+                <div class="chat-header">
+                    <h2 class="chat-title">
+                        <i class="fas fa-lock"></i>
+                        Private Chat
+                    </h2>
+                    <span class="chat-e2ee-badge" title="End-to-end encrypted">
+                        <i class="fas fa-shield-alt"></i> End-to-End Encrypted
+                    </span>
+                </div>
+
+                <div class="chat-layout">
+                    <!-- Conversations sidebar -->
+                    <aside class="chat-sidebar">
+                        <div class="chat-new">
+                            <input type="email" id="chat-new-email" placeholder="Recipient email...">
+                            <button class="chat-new-btn" id="chat-new-btn" title="Start conversation">
+                                <i class="fas fa-plus"></i>
+                            </button>
+                        </div>
+                        <div class="conversations-list" id="conversations-list">
+                            <!-- Conversations filled dynamically -->
+                        </div>
+                    </aside>
+
+                    <!-- Messages panel -->
+                    <section class="chat-main">
+                        <div class="chat-main-header" id="chat-main-header" style="display:none;">
+                            <div class="chat-peer-name" id="chat-peer-name"></div>
+                            <div class="chat-peer-status" id="chat-peer-status">
+                                <span class="presence-dot" id="chat-presence-dot"></span>
+                                <span id="chat-presence-text">offline</span>
+                            </div>
+                        </div>
+
+                        <div class="messages-scroll" id="chat-messages" >
+                            <div class="chat-empty" id="chat-empty">
+                                <i class="far fa-comments"></i>
+                                <p>Select or start a conversation</p>
+                            </div>
+                        </div>
+
+                        <div class="chat-compose" id="chat-compose" style="display:none;">
+                            <textarea id="chat-input" placeholder="Type a message... (encrypted before sending)"></textarea>
+                            <button class="chat-send-btn" id="chat-send-btn">
+                                <i class="fas fa-paper-plane"></i>
+                            </button>
+                        </div>
+                    </section>
+                </div>
+            </div>
+
             <!-- LOGIN FORM CONTAINER -->
             <div class="form" id="login-form-container">
                 <!-- Login Form -->
@@ -1073,6 +1137,10 @@
                         
                         <div class="input-group">
                             <input type="text" id="register-username" placeholder="Username" autocomplete="username">
+                        </div>
+
+                        <div class="input-group">
+                            <input type="email" id="register-email" placeholder="Email" autocomplete="email">
                         </div>
                         
                         <div class="input-group password-input">

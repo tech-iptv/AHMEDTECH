@@ -84,7 +84,9 @@ const CONFIG = {
             TELEGRAM_LINKS: 'telegram_links',
             IPTV_APPS: 'iptv_apps',
             SECURITY_LOGS: 'security_logs',
-            SYSTEM_CONFIG: 'system_config'
+            SYSTEM_CONFIG: 'system_config',
+            CONVERSATIONS: 'conversations',
+            PRESENCE: 'presence'
         },
 
         // Sync Settings
@@ -325,7 +327,10 @@ const CONFIG = {
         LOGIN_ATTEMPTS_DETAIL: 'iptv_login_attempts_detail',
         FIREBASE_SYNC_QUEUE: 'iptv_firebase_sync_queue',
         LAST_SYNC: 'iptv_last_sync',
-        OFFLINE_CHANGES: 'iptv_offline_changes'
+        OFFLINE_CHANGES: 'iptv_offline_changes',
+        // E2EE: private ECDH key never leaves the device (prefixed with uid).
+        CHAT_PRIVATE_KEY: 'iptv_chat_private_key',
+        CHAT_PUBLIC_KEY: 'iptv_chat_public_key'
     },
 
     // ============================================

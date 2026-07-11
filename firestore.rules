@@ -1,0 +1,130 @@
+rules_version = '2';
+
+// ============================================================================
+// AHMEDTECH DZ IPTV — Firestore Security Rules
+//
+// Security model:
+//  - Every request MUST be authenticated (Firebase Authentication).
+//  - Private conversations are readable/writable only by their participants.
+//  - Messages are end-to-end encrypted on the client; the server only ever
+//    sees ciphertext + iv. Rules additionally guarantee that only a
+//    participant can read a message and that a sender cannot spoof another
+//    user's identity (senderId must equal the caller's uid on create).
+//  - User documents are keyed by the owner's uid. Clients may only write
+//    their own document and may NEVER write the sensitive `passwordHash` /
+//    `salt` fields (authentication lives on Firebase's servers now).
+// ============================================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Default: deny everything unless a rule below explicitly allows it.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    // ------------------------------------------------------------------
+    // users/{userId} — public profile + published ECDH public key.
+    // Document id MUST be the owner's Firebase Auth uid.
+    // ------------------------------------------------------------------
+    match /users/{userId} {
+      // Any authenticated user can read profiles (needed to look up a peer's
+      // published public key before starting an encrypted conversation).
+      allow read: if isSignedIn();
+
+      // A user may only create/update their OWN document, and the sensitive
+      // authentication fields can never be written from the client.
+      allow create, update: if isSignedIn()
+        && request.auth.uid == userId
+        && !("passwordHash" in request.resource.data)
+        && !("salt" in request.resource.data);
+
+      allow delete: if isSignedIn() && request.auth.uid == userId;
+    }
+
+    // ------------------------------------------------------------------
+    // presence/{userId} — "online now" / last-seen status.
+    // Same ownership model as users: a user only writes their own presence.
+    // ------------------------------------------------------------------
+    match /presence/{userId} {
+      allow read: if isSignedIn();
+      allow write: if isSignedIn() && request.auth.uid == userId;
+    }
+
+    // ------------------------------------------------------------------
+    // Existing IPTV-portal collections. They now require authentication
+    // (no more anonymous/unauthenticated access) but remain readable and
+    // writable by any signed-in user, preserving current portal behaviour.
+    // ------------------------------------------------------------------
+    match /free_macs/{docId}       { allow read, write: if isSignedIn(); }
+    match /free_xtreams/{docId}    { allow read, write: if isSignedIn(); }
+    match /tickets/{docId}         { allow read, write: if isSignedIn(); }
+    match /iptv_apps/{docId}       { allow read, write: if isSignedIn(); }
+    match /telegram_links/{docId}  { allow read, write: if isSignedIn(); }
+    match /security_logs/{docId}   { allow read, write: if isSignedIn(); }
+    match /system_config/{docId}   { allow read, write: if isSignedIn(); }
+
+    // ------------------------------------------------------------------
+    // conversations/{conversationId} — one document per 1:1 chat.
+    // Only the two participants may read or mutate it.
+    // ------------------------------------------------------------------
+    match /conversations/{conversationId} {
+
+      function isParticipant() {
+        return isSignedIn()
+          && request.auth.uid in resource.data.participants;
+      }
+
+      function isNewParticipant() {
+        return isSignedIn()
+          && request.auth.uid in request.resource.data.participants;
+      }
+
+      // Read only if the caller is a participant of the conversation.
+      allow read: if isParticipant();
+
+      // The creator must be one of the participants of the new conversation.
+      allow create: if isNewParticipant();
+
+      // Updates (lastMessage / updatedAt, etc.) allowed only for participants,
+      // and the participants list itself must never change.
+      allow update: if isParticipant()
+        && request.resource.data.participants == resource.data.participants;
+
+      allow delete: if false;
+
+      // ----------------------------------------------------------------
+      // messages/{messageId} — encrypted messages of a conversation.
+      // ----------------------------------------------------------------
+      match /messages/{messageId} {
+
+        function parentParticipants() {
+          return get(/databases/$(database)/documents/conversations/$(conversationId)).data.participants;
+        }
+
+        function isConversationMember() {
+          return isSignedIn() && request.auth.uid in parentParticipants();
+        }
+
+        // Only participants of the parent conversation can read messages.
+        allow read: if isConversationMember();
+
+        // Create: caller must be a participant AND cannot forge the sender.
+        allow create: if isConversationMember()
+          && request.resource.data.senderId == request.auth.uid;
+
+        // Update: participants may update (e.g. read receipts) but the sender
+        // and the ciphertext are immutable.
+        allow update: if isConversationMember()
+          && request.resource.data.senderId == resource.data.senderId
+          && request.resource.data.ciphertext == resource.data.ciphertext;
+
+        allow delete: if false;
+      }
+    }
+  }
+}

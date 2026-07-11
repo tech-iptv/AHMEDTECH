@@ -212,32 +212,47 @@ class FirebaseManager {
             // Initialize Auth
             this.auth = firebase.auth();
 
+            // Use LOCAL persistence so a signed-in session survives reloads
+            // and syncs across tabs. We NO LONGER sign in anonymously: real
+            // Email/Password authentication happens through login/register.
+            try {
+                await this.auth.setPersistence(firebase.auth.Auth.Persistence.LOCAL);
+            } catch (e) {
+                console.warn('[Firebase] Could not set auth persistence:', e);
+            }
+
+            // Track auth state so the rest of the app can react to sign in/out.
+            // Firestore access now REQUIRES authentication, so initial data
+            // loading and real-time listeners are (re)started once a user is
+            // signed in, and torn down on sign-out.
+            this.currentAuthUser = this.auth.currentUser;
+            this.auth.onAuthStateChanged(async (user) => {
+                this.currentAuthUser = user;
+                if (user) {
+                    console.log('[Firebase] Auth state: signed in as', user.uid);
+                    try {
+                        await this.loadInitialDataFromServer();
+                        this.setupRealtimeListeners();
+                    } catch (e) {
+                        console.error('[Firebase] Post-auth data load failed:', e);
+                    }
+                    window.dispatchEvent(new CustomEvent('firebase-auth-signed-in', { detail: { uid: user.uid } }));
+                } else {
+                    console.log('[Firebase] Auth state: signed out');
+                    this.teardownRealtimeListeners();
+                    window.dispatchEvent(new CustomEvent('firebase-auth-signed-out'));
+                }
+            });
+
             // Setup network listeners
             this.setupNetworkListeners();
             this.loadOfflineQueue();
 
-            // Try to sign in anonymously
-            const authResult = await this.signInAnonymously();
-
-            // Even if auth fails, we can still use Firestore if rules allow
-            if (!authResult) {
-                console.warn('[Firebase] Running without authentication - ensure Firestore rules allow unauthenticated access');
-            }
-
                         this.isInitialized = true;
             this.syncEnabled = CONFIG.FIREBASE.SYNC.ENABLED;
-
-            console.log('[Firebase] ✅ Initialized successfully');
-
-            // ✅ جلب البيانات من السيرفر أولاً (مهم جداً للمتصفحات الجديدة)
-            console.log('[Firebase] 🔄 Loading initial data from server...');
-            await this.loadInitialDataFromServer();
-            this.initialLoadComplete = true;
-            console.log('[Firebase] ✅ Initial data load complete');
-
-            // ✅ ثم إعداد المستمعات للتحديثات الفورية
-            this.setupRealtimeListeners();
             this.setupAutoSync();
+
+            console.log('[Firebase] ✅ Initialized successfully (awaiting authentication)');
 
             return true;
 
@@ -249,52 +264,95 @@ class FirebaseManager {
         }
     }
 
-    async signInAnonymously() {
-        if (!this.auth) return null;
+    // ================================================================
+    // REAL AUTHENTICATION (Firebase Email/Password)
+    // Replaces the previous anonymous sign-in. The identity of a user is
+    // now firebase.auth().currentUser.uid, verified on Firebase's servers.
+    // ================================================================
+    async signUpWithEmail(email, password, preserveSession = false) {
+        await this.ensureInitialized();
+        if (!this.auth) return { success: false, message: 'Authentication unavailable' };
+
+        // When an admin creates another account we must NOT replace the
+        // admin's own session, so the new account is created through a
+        // throw-away secondary Firebase app.
+        if (preserveSession) {
+            let secondaryApp = null;
+            try {
+                secondaryApp = firebase.initializeApp(this.app.options, 'userCreation_' + Date.now());
+                const result = await secondaryApp.auth().createUserWithEmailAndPassword(email, password);
+                const uid = result.user.uid;
+                await secondaryApp.auth().signOut();
+                console.log('[Firebase] ✅ Account created (secondary):', uid);
+                return { success: true, uid };
+            } catch (error) {
+                console.error('[Firebase] Secondary sign-up error:', error.code, error.message);
+                return { success: false, code: error.code, message: this.mapAuthError(error) };
+            } finally {
+                if (secondaryApp) { try { await secondaryApp.delete(); } catch (e) {} }
+            }
+        }
 
         try {
-            // Set persistence to LOCAL (works better with multi-tab)
-            await this.auth.setPersistence(firebase.auth.Auth.Persistence.LOCAL);
-
-            // Sign in anonymously
-            const result = await this.auth.signInAnonymously();
-            console.log('[Firebase] ✅ Signed in anonymously:', result.user.uid);
-            this.authRetryCount = 0;
-
-            // Setup auth state listener for cross-tab sync
-            this.auth.onAuthStateChanged((user) => {
-                if (user) {
-                    console.log('[Firebase] Auth state: signed in as', user.uid);
-                } else {
-                    console.log('[Firebase] Auth state: signed out');
-                }
-            });
-
-            return result.user;
-
+            const result = await this.auth.createUserWithEmailAndPassword(email, password);
+            console.log('[Firebase] ✅ Account created:', result.user.uid);
+            return { success: true, user: result.user, uid: result.user.uid };
         } catch (error) {
-            // Handle CSP errors
-            if (error.code === 'auth/operation-not-allowed') {
-                console.error('[Firebase] ❌ Anonymous auth not enabled in Firebase Console!');
-                console.error('[Firebase] Please enable it at: https://console.firebase.google.com → Authentication → Sign-in method → Anonymous');
-            } else if (error.message && (
-                error.message.includes('Content Security Policy') ||
-                error.message.includes('iframe')
-            )) {
-                console.error('[Firebase] ❌ CSP blocked authentication. Please update your CSP headers.');
-            } else {
-                console.error('[Firebase] Auth error:', error.code, error.message);
-            }
+            console.error('[Firebase] Sign-up error:', error.code, error.message);
+            return { success: false, code: error.code, message: this.mapAuthError(error) };
+        }
+    }
 
-            // Retry logic
-            if (this.authRetryCount < this.maxAuthRetries) {
-                this.authRetryCount++;
-                console.log(`[Firebase] Retrying auth (${this.authRetryCount}/${this.maxAuthRetries})...`);
-                await new Promise(resolve => setTimeout(resolve, 1500));
-                return this.signInAnonymously();
-            }
+    async signInWithEmail(email, password) {
+        await this.ensureInitialized();
+        if (!this.auth) return { success: false, message: 'Authentication unavailable' };
 
-            return null;
+        try {
+            const result = await this.auth.signInWithEmailAndPassword(email, password);
+            console.log('[Firebase] ✅ Signed in:', result.user.uid);
+            return { success: true, user: result.user, uid: result.user.uid };
+        } catch (error) {
+            console.error('[Firebase] Sign-in error:', error.code, error.message);
+            return { success: false, code: error.code, message: this.mapAuthError(error) };
+        }
+    }
+
+    async signOutUser() {
+        if (!this.auth) return { success: false };
+        try {
+            await this.auth.signOut();
+            console.log('[Firebase] ✅ Signed out');
+            return { success: true };
+        } catch (error) {
+            console.error('[Firebase] Sign-out error:', error);
+            return { success: false, error: error.message };
+        }
+    }
+
+    getCurrentUid() {
+        return this.auth && this.auth.currentUser ? this.auth.currentUser.uid : null;
+    }
+
+    getCurrentAuthUser() {
+        return this.auth ? this.auth.currentUser : null;
+    }
+
+    mapAuthError(error) {
+        switch (error && error.code) {
+            case 'auth/email-already-in-use': return 'This email is already registered';
+            case 'auth/invalid-email': return 'Invalid email address';
+            case 'auth/weak-password': return 'Password is too weak (min 6 characters)';
+            case 'auth/user-not-found':
+            case 'auth/wrong-password':
+            case 'auth/invalid-credential': return 'Invalid email or password';
+            case 'auth/operation-not-allowed':
+                return 'Email/Password sign-in is not enabled in Firebase Console';
+            case 'auth/too-many-requests':
+                return 'Too many attempts. Please try again later';
+            case 'auth/network-request-failed':
+                return 'Network error. Please check your connection';
+            default:
+                return (error && error.message) || 'Authentication failed';
         }
     }
 
@@ -361,21 +419,37 @@ class FirebaseManager {
         if (typeof userManager === 'undefined') return;
 
         try {
-            // ✅ الحصول على المستخدمين المحليين الحاليين للحفاظ على البيانات الحساسة
-            const localUsers = userManager.users || [];
-            
-            // ✅ دمج البيانات: استخدام البيانات القادمة + الحفاظ على البيانات الحساسة المحلية
-            const processedUsers = remoteUsers.map(remoteUser => {
-                // البحث عن المستخدم المحلي المقابل
-                const localUser = localUsers.find(u => u.id == remoteUser.id);
-                
-                return {
-                    ...remoteUser,
-                    id: parseInt(remoteUser.id) || remoteUser.id,
-                    // ✅ الحفاظ على البيانات الحساسة من المحلي إذا لم تكن في البعيد
-                    passwordHash: remoteUser.passwordHash || localUser?.passwordHash,
-                    salt: remoteUser.salt || localUser?.salt
-                };
+            // Merge remote profiles into the local list. Since Firestore now
+            // only stores each user's OWN document (no passwordHash/salt), we
+            // must NOT replace the local list — that would drop local-only
+            // accounts (e.g. the default owner) and the sensitive fields kept
+            // for local verification.
+            const processedUsers = (userManager.users || []).map(u => ({ ...u }));
+
+            remoteUsers.forEach(remoteUser => {
+                const remoteId = parseInt(remoteUser.id) || remoteUser.id;
+                const idx = processedUsers.findIndex(u =>
+                    (remoteUser.uid && u.firebaseUid === remoteUser.uid) || u.id == remoteId
+                );
+
+                if (idx >= 0) {
+                    const localUser = processedUsers[idx];
+                    processedUsers[idx] = {
+                        ...localUser,
+                        ...remoteUser,
+                        id: localUser.id,
+                        // 🔒 Never let a remote copy overwrite local secrets.
+                        passwordHash: localUser.passwordHash,
+                        salt: localUser.salt
+                    };
+                } else {
+                    processedUsers.push({
+                        ...remoteUser,
+                        id: remoteId,
+                        passwordHash: undefined,
+                        salt: undefined
+                    });
+                }
             });
 
             const hasChanges = JSON.stringify(userManager.users) !== JSON.stringify(processedUsers);
@@ -616,6 +690,19 @@ class FirebaseManager {
         console.log('[Firebase] ✅ Real-time listeners setup complete');
     }
 
+    teardownRealtimeListeners() {
+        [
+            'unsubscribeUsers', 'unsubscribeMACs', 'unsubscribeXtreams',
+            'unsubscribeTickets', 'unsubscribeApps', 'unsubscribeTelegram'
+        ].forEach((key) => {
+            if (typeof this[key] === 'function') {
+                try { this[key](); } catch (e) {}
+                this[key] = null;
+            }
+        });
+        this.listenersSetup = false;
+    }
+
         handleCollectionChange(type, snapshot) {
         try {
             // ✅ التحقق من التغييرات (إضافة، تعديل، حذف)
@@ -701,24 +788,34 @@ class FirebaseManager {
         return { success: false, offline: true };
     }
 
+    // The user document is now keyed by the Firebase Auth uid, so it complies
+    // with the Firestore rule `request.auth.uid == userId`. If there is no
+    // signed-in Firebase user we cannot (and must not) write it.
+    const uid = this.getCurrentUid();
+    if (!uid) {
+        console.warn('[Firebase] syncUser skipped: no authenticated Firebase user');
+        return { success: false, message: 'Not authenticated' };
+    }
+
     try {
-        const userRef = this.db.collection(CONFIG.FIREBASE.COLLECTIONS.USERS)
-                              .doc(userData.id.toString());
-        
-        // ✅ استخدام البيانات كاملة بدون إزالة البيانات الحساسة
-        // أو إذا أردت إخفاء password فقط:
+        const userRef = this.db.collection(CONFIG.FIREBASE.COLLECTIONS.USERS).doc(uid);
+
+        // 🔒 Never upload authentication secrets. Passwords are verified by
+        // Firebase Authentication on the server, so passwordHash/salt (and the
+        // plaintext password) must never leave the device.
         const safeUserData = { ...userData };
-        delete safeUserData.password; // إزالة كلمة المرور النصية فقط إذا وجدت
-        
-        // ✅ الاحتفاظ بـ passwordHash و salt
+        delete safeUserData.password;
+        delete safeUserData.passwordHash;
+        delete safeUserData.salt;
 
         await userRef.set({
             ...safeUserData,
+            uid,
             lastSync: firebase.firestore.FieldValue.serverTimestamp(),
             syncDevice: navigator.userAgent
         }, { merge: true });
 
-        console.log('[Firebase] User synced:', userData.id);
+        console.log('[Firebase] User synced:', uid);
         return { success: true };
     } catch (error) {
         console.error('[Firebase] User sync error:', error);
@@ -2134,6 +2231,20 @@ class UserManagement {
                 return { success: false, message: "Invalid username or password" };
             }
 
+            // 🔐 Establish the real Firebase Authentication session. The uid it
+            // returns is the identity used by the encrypted chat. Users that
+            // registered with an email are expected to authenticate here.
+            let firebaseUid = user.firebaseUid || null;
+            if (user.email) {
+                const authResult = await firebaseManager.signInWithEmail(user.email, password);
+                if (!authResult.success) {
+                    await securityManager.logSecurityEvent('FIREBASE_AUTH_FAILED', { username: sanitizedUsername, userId: user.id });
+                    return { success: false, message: authResult.message };
+                }
+                firebaseUid = authResult.uid;
+                user.firebaseUid = firebaseUid;
+            }
+
             user.loginAttempts = 0;
             user.lockedUntil = null;
             user.lastLogin = new Date().toISOString();
@@ -2155,6 +2266,8 @@ class UserManagement {
                 id: user.id,
                 name: user.name,
                 username: user.username,
+                email: user.email || null,
+                firebaseUid: firebaseUid,
                 role: user.role,
                 created: user.created,
                 banned: user.banned
@@ -2163,7 +2276,7 @@ class UserManagement {
     );
 }
 
-    async register(name, username, password, role = 'user') {
+    async register(name, username, password, role = 'user', email = '') {
     console.log('[register] Starting registration for:', username);
     
     const nameValidation = securityManager.validateInput(name, 'string');
@@ -2175,15 +2288,27 @@ class UserManagement {
 
     const sanitizedName = nameValidation.sanitized.trim();
     const sanitizedUsername = usernameValidation.sanitized.toLowerCase().trim();
+    const sanitizedEmail = (email || '').trim().toLowerCase();
+
+    if (!sanitizedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(sanitizedEmail)) {
+        return { success: false, message: "A valid email address is required" };
+    }
 
     if (this.users.some(u => u.username.toLowerCase() === sanitizedUsername)) {
         return { success: false, message: "Username already exists" };
+    }
+
+    if (this.users.some(u => (u.email || '').toLowerCase() === sanitizedEmail)) {
+        return { success: false, message: "Email already registered" };
     }
 
     if (password.length < CONFIG.SYSTEM.MIN_PASSWORD_LENGTH) {
         return { success: false, message: `Password must be at least ${CONFIG.SYSTEM.MIN_PASSWORD_LENGTH} characters` };
     }
 
+    // Resolve the effective role BEFORE creating any Firebase account so we
+    // never leave an orphaned auth account when a permission check fails.
+    const preserveSession = !!this.currentUser;
     if (this.currentUser) {
         const canCreateRole = this.canPerformAction('create_user') && 
                              this.canPerformAction('change_role');
@@ -2199,6 +2324,15 @@ class UserManagement {
         role = 'user';
     }
 
+    // 🔐 Create the real Firebase Authentication account. The identity used
+    // everywhere for chat is the Firebase uid returned here. When an admin
+    // creates the account, preserve the admin's own signed-in session.
+    const authResult = await firebaseManager.signUpWithEmail(sanitizedEmail, password, preserveSession);
+    if (!authResult.success) {
+        return { success: false, message: authResult.message };
+    }
+    const firebaseUid = authResult.uid;
+
     // ✅ التأكد من انتظار hashPassword بشكل كامل
     let hashed;
     try {
@@ -2213,6 +2347,8 @@ class UserManagement {
         id: this.nextUserId++,
         name: sanitizedName,
         username: sanitizedUsername,
+        email: sanitizedEmail,
+        firebaseUid: firebaseUid,
         password: null,
         passwordHash: hashed.hash,
         salt: hashed.salt,
@@ -2228,7 +2364,14 @@ class UserManagement {
     
     // ✅ انتظار الحفظ بشكل كامل
     await this.saveToStorage();
-    
+
+    // Self-registration auto-signs the new account into Firebase; sign back
+    // out so the user explicitly logs in (admin creation used a secondary app
+    // and never touched the current session).
+    if (!preserveSession) {
+        await firebaseManager.signOutUser();
+    }
+
     console.log('[register] User saved successfully:', newUser.id);
 
     await securityManager.logSecurityEvent('USER_REGISTERED', { 
@@ -2257,6 +2400,7 @@ class UserManagement {
         this.currentUser = null;
         securityManager.destroySession();
         securityManager.cookieManager.clearAll();
+        firebaseManager.signOutUser();
         this.saveToStorage();
         return { success: true };
     }
@@ -2599,16 +2743,18 @@ class UserManagement {
                 await firebaseManager.ensureInitialized();
                 
                 if (firebaseManager.isInitialized) {
-                    console.log('[UserManagement] Syncing to Firebase...');
-                    
-                    const syncPromises = this.users.map(user => 
-                        firebaseManager.syncUser(user).catch(err => {
-                            console.error('[UserManagement] Sync error for user', user.id, err);
-                        })
-                    );
-                    
-                    await Promise.all(syncPromises);
-                    console.log('[UserManagement] ✅ Firebase sync complete');
+                    // Firestore rules now allow a user to write ONLY their own
+                    // document (request.auth.uid == userId), so we sync just the
+                    // currently authenticated user's profile — never the whole
+                    // local user list.
+                    const authUid = firebaseManager.getCurrentUid();
+                    if (this.currentUser && authUid) {
+                        console.log('[UserManagement] Syncing current user to Firebase...');
+                        await firebaseManager.syncUser(this.currentUser).catch(err => {
+                            console.error('[UserManagement] Sync error for current user', err);
+                        });
+                        console.log('[UserManagement] ✅ Firebase sync complete');
+                    }
                 } else {
                     console.warn('[UserManagement] Firebase not initialized, data queued');
                 }
@@ -3707,6 +3853,448 @@ class TicketManager {
 }
 
 // ============================================
+// CHAT CRYPTO MANAGER — END-TO-END ENCRYPTION (ECDH P-256 + AES-GCM)
+//
+// Reuses the AES-GCM approach of EncryptedLogger but swaps the key
+// management for asymmetric key agreement:
+//   • Each user/device owns an ECDH P-256 key pair.
+//   • Only the PUBLIC key is published to Firestore (users/{uid}.publicKey).
+//   • The PRIVATE key never leaves the device (stored in localStorage only).
+//   • A per-conversation symmetric key is derived on the fly from the local
+//     private key + the peer's public key, so the server only ever stores
+//     ciphertext + iv.
+// ============================================
+class ChatCryptoManager {
+    constructor() {
+        this.uid = null;
+        this.keyPair = null;          // { publicKey, privateKey } CryptoKeys
+        this.publicKeyB64 = null;     // raw public key, base64
+        this.sharedKeyCache = new Map(); // peerPublicKeyB64 -> AES-GCM CryptoKey
+    }
+
+    // --- base64 <-> ArrayBuffer helpers ---
+    static bufToB64(buffer) {
+        return btoa(String.fromCharCode(...new Uint8Array(buffer)));
+    }
+
+    static b64ToBuf(b64) {
+        return Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+    }
+
+    async init(uid) {
+        this.uid = uid;
+        this.sharedKeyCache.clear();
+        await this.loadOrCreateKeyPair();
+        return this.publicKeyB64;
+    }
+
+    keyStorageId() {
+        return `${CONFIG.STORAGE_KEYS.CHAT_PRIVATE_KEY}_${this.uid}`;
+    }
+
+    async loadOrCreateKeyPair() {
+        const stored = localStorage.getItem(this.keyStorageId());
+
+        if (stored) {
+            try {
+                const { privateJwk, publicB64 } = JSON.parse(stored);
+                const privateKey = await crypto.subtle.importKey(
+                    'jwk', privateJwk,
+                    { name: 'ECDH', namedCurve: 'P-256' },
+                    false, ['deriveKey', 'deriveBits']
+                );
+                const publicKey = await crypto.subtle.importKey(
+                    'raw', ChatCryptoManager.b64ToBuf(publicB64),
+                    { name: 'ECDH', namedCurve: 'P-256' },
+                    true, []
+                );
+                this.keyPair = { privateKey, publicKey };
+                this.publicKeyB64 = publicB64;
+                return;
+            } catch (e) {
+                console.warn('[Chat] Stored key pair invalid, regenerating:', e);
+            }
+        }
+
+        const keyPair = await crypto.subtle.generateKey(
+            { name: 'ECDH', namedCurve: 'P-256' },
+            true,
+            ['deriveKey', 'deriveBits']
+        );
+        const privateJwk = await crypto.subtle.exportKey('jwk', keyPair.privateKey);
+        const publicRaw = await crypto.subtle.exportKey('raw', keyPair.publicKey);
+        const publicB64 = ChatCryptoManager.bufToB64(publicRaw);
+
+        // 🔒 The private key is persisted ONLY on this device.
+        localStorage.setItem(this.keyStorageId(), JSON.stringify({ privateJwk, publicB64 }));
+
+        this.keyPair = keyPair;
+        this.publicKeyB64 = publicB64;
+    }
+
+    async deriveSharedKey(peerPublicKeyB64) {
+        if (!this.keyPair) throw new Error('Key pair not initialised');
+        if (this.sharedKeyCache.has(peerPublicKeyB64)) {
+            return this.sharedKeyCache.get(peerPublicKeyB64);
+        }
+
+        const peerPublicKey = await crypto.subtle.importKey(
+            'raw', ChatCryptoManager.b64ToBuf(peerPublicKeyB64),
+            { name: 'ECDH', namedCurve: 'P-256' },
+            false, []
+        );
+
+        const sharedKey = await crypto.subtle.deriveKey(
+            { name: 'ECDH', public: peerPublicKey },
+            this.keyPair.privateKey,
+            { name: 'AES-GCM', length: 256 },
+            false,
+            ['encrypt', 'decrypt']
+        );
+
+        this.sharedKeyCache.set(peerPublicKeyB64, sharedKey);
+        return sharedKey;
+    }
+
+    async encrypt(plaintext, peerPublicKeyB64) {
+        const sharedKey = await this.deriveSharedKey(peerPublicKeyB64);
+        const iv = crypto.getRandomValues(new Uint8Array(12));
+        const encoded = new TextEncoder().encode(plaintext);
+        const ciphertext = await crypto.subtle.encrypt(
+            { name: 'AES-GCM', iv }, sharedKey, encoded
+        );
+        return {
+            ciphertext: ChatCryptoManager.bufToB64(ciphertext),
+            iv: ChatCryptoManager.bufToB64(iv)
+        };
+    }
+
+    async decrypt(ciphertextB64, ivB64, peerPublicKeyB64) {
+        const sharedKey = await this.deriveSharedKey(peerPublicKeyB64);
+        const iv = ChatCryptoManager.b64ToBuf(ivB64);
+        const data = ChatCryptoManager.b64ToBuf(ciphertextB64);
+        const decrypted = await crypto.subtle.decrypt(
+            { name: 'AES-GCM', iv }, sharedKey, data
+        );
+        return new TextDecoder().decode(decrypted);
+    }
+}
+
+// ============================================
+// CHAT MANAGER — PRIVATE, END-TO-END ENCRYPTED CONVERSATIONS
+//
+// Data model (Firestore):
+//   conversations/{id} {
+//     participants: [uidA, uidB], pairKey, createdAt, updatedAt, lastMessageAt
+//   }
+//   conversations/{id}/messages/{msgId} {
+//     senderId, ciphertext, iv, createdAt, ts, readBy: [uid...]
+//   }
+// The server only ever stores ciphertext + iv (no plaintext).
+// ============================================
+class ChatManager {
+    constructor() {
+        this.crypto = new ChatCryptoManager();
+        this.uid = null;
+        this.ready = false;
+        this.peerKeyCache = new Map();  // uid -> publicKeyB64
+        this.messagesUnsub = null;
+        this.conversationsUnsub = null;
+        this.presenceUnsub = null;
+        this.lastSendAt = 0;
+    }
+
+    get db() { return firebaseManager.db; }
+
+    isReady() { return this.ready && !!this.uid; }
+
+    async init() {
+        const uid = firebaseManager.getCurrentUid();
+        if (!uid) {
+            this.ready = false;
+            return { success: false, message: 'Not authenticated' };
+        }
+        await firebaseManager.ensureInitialized();
+
+        this.uid = uid;
+        this.peerKeyCache.clear();
+        const publicKeyB64 = await this.crypto.init(uid);
+
+        // Publish this device's public key + a minimal public profile.
+        await this.publishProfile(publicKeyB64);
+        await this.setPresence(true);
+        this.ready = true;
+        return { success: true };
+    }
+
+    async publishProfile(publicKeyB64) {
+        const user = userManager.currentUser || {};
+        try {
+            await this.db.collection(CONFIG.FIREBASE.COLLECTIONS.USERS).doc(this.uid).set({
+                uid: this.uid,
+                username: user.username || null,
+                name: user.name || null,
+                email: user.email || null,
+                publicKey: publicKeyB64,
+                keyUpdatedAt: firebase.firestore.FieldValue.serverTimestamp()
+            }, { merge: true });
+        } catch (e) {
+            console.error('[Chat] Failed to publish profile/public key:', e);
+        }
+    }
+
+    async setPresence(online) {
+        if (!this.uid) return;
+        try {
+            await this.db.collection(CONFIG.FIREBASE.COLLECTIONS.PRESENCE).doc(this.uid).set({
+                uid: this.uid,
+                online: !!online,
+                lastSeen: firebase.firestore.FieldValue.serverTimestamp()
+            }, { merge: true });
+        } catch (e) {
+            console.error('[Chat] Presence update failed:', e);
+        }
+    }
+
+    async findUserByEmail(email) {
+        const normalized = (email || '').trim().toLowerCase();
+        if (!normalized) return { success: false, message: 'Email required' };
+        try {
+            const snap = await this.db.collection(CONFIG.FIREBASE.COLLECTIONS.USERS)
+                .where('email', '==', normalized).limit(1).get();
+            if (snap.empty) return { success: false, message: 'No user found with that email' };
+            const doc = snap.docs[0];
+            return { success: true, profile: { id: doc.id, ...doc.data() } };
+        } catch (e) {
+            console.error('[Chat] findUserByEmail error:', e);
+            return { success: false, message: e.message };
+        }
+    }
+
+    async getPeerPublicKey(uid) {
+        if (this.peerKeyCache.has(uid)) return this.peerKeyCache.get(uid);
+        const doc = await this.db.collection(CONFIG.FIREBASE.COLLECTIONS.USERS).doc(uid).get();
+        if (!doc.exists || !doc.data().publicKey) {
+            throw new Error('Peer has no published public key');
+        }
+        const key = doc.data().publicKey;
+        this.peerKeyCache.set(uid, key);
+        return key;
+    }
+
+    pairKey(a, b) {
+        return [a, b].sort().join('__');
+    }
+
+    async createConversation(otherUid) {
+        if (!this.isReady()) return { success: false, message: 'Chat not ready' };
+        if (!otherUid || otherUid === this.uid) {
+            return { success: false, message: 'Invalid conversation target' };
+        }
+
+        const pairKey = this.pairKey(this.uid, otherUid);
+        const col = this.db.collection(CONFIG.FIREBASE.COLLECTIONS.CONVERSATIONS);
+
+        try {
+            // Ensure the peer actually has a published key before creating.
+            await this.getPeerPublicKey(otherUid);
+
+            // Query by participants (satisfies the read rule and needs no
+            // composite index) then match the deterministic pairKey locally,
+            // so the same pair never ends up with duplicate conversations.
+            const mine = await col.where('participants', 'array-contains', this.uid).get();
+            const existing = mine.docs.find(d => d.data().pairKey === pairKey);
+            if (existing) {
+                return { success: true, id: existing.id, conversation: { id: existing.id, ...existing.data() } };
+            }
+
+            const participants = [this.uid, otherUid].sort();
+            const ref = await col.add({
+                participants,
+                pairKey,
+                createdAt: firebase.firestore.FieldValue.serverTimestamp(),
+                updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+                lastMessageAt: firebase.firestore.FieldValue.serverTimestamp()
+            });
+            return { success: true, id: ref.id };
+        } catch (e) {
+            console.error('[Chat] createConversation error:', e);
+            return { success: false, message: e.message };
+        }
+    }
+
+    otherParticipant(conversation) {
+        return (conversation.participants || []).find(uid => uid !== this.uid) || null;
+    }
+
+    async sendMessage(conversationId, plaintext) {
+        if (!this.isReady()) return { success: false, message: 'Chat not ready' };
+        const text = (plaintext || '').trim();
+        if (!text) return { success: false, message: 'Message is empty' };
+
+        // Lightweight flood guard (keeps the existing security posture without
+        // locking out normal chatting).
+        const now = Date.now();
+        if (now - this.lastSendAt < 500) {
+            return { success: false, message: 'You are sending messages too fast' };
+        }
+
+        // Reuse the SecurityManager smart-delay for repeated FAILED sends.
+        return securityManager.smartDelay.executeWithDelay(`chat_send_${this.uid}`, async () => {
+            try {
+                const convRef = this.db.collection(CONFIG.FIREBASE.COLLECTIONS.CONVERSATIONS).doc(conversationId);
+                const convDoc = await convRef.get();
+                if (!convDoc.exists) return { success: false, message: 'Conversation not found' };
+
+                const conversation = convDoc.data();
+                const otherUid = this.otherParticipant(conversation);
+                if (!otherUid) return { success: false, message: 'No recipient in conversation' };
+
+                const peerKey = await this.getPeerPublicKey(otherUid);
+                const { ciphertext, iv } = await this.crypto.encrypt(text, peerKey);
+
+                await convRef.collection('messages').add({
+                    senderId: this.uid,
+                    ciphertext,
+                    iv,
+                    createdAt: firebase.firestore.FieldValue.serverTimestamp(),
+                    ts: now,
+                    readBy: [this.uid]
+                });
+
+                await convRef.set({
+                    updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+                    lastMessageAt: firebase.firestore.FieldValue.serverTimestamp()
+                }, { merge: true });
+
+                this.lastSendAt = now;
+                return { success: true };
+            } catch (e) {
+                console.error('[Chat] sendMessage error:', e);
+                return { success: false, message: e.message };
+            }
+        });
+    }
+
+    async getMessages(conversationId) {
+        if (!this.isReady()) return { success: false, message: 'Chat not ready' };
+        try {
+            const convRef = this.db.collection(CONFIG.FIREBASE.COLLECTIONS.CONVERSATIONS).doc(conversationId);
+            const convDoc = await convRef.get();
+            if (!convDoc.exists) return { success: false, message: 'Conversation not found' };
+            const otherUid = this.otherParticipant(convDoc.data());
+            const peerKey = await this.getPeerPublicKey(otherUid);
+
+            const snap = await convRef.collection('messages').orderBy('ts', 'asc').get();
+            const messages = await this.decryptSnapshot(snap, peerKey);
+            return { success: true, messages };
+        } catch (e) {
+            console.error('[Chat] getMessages error:', e);
+            return { success: false, message: e.message };
+        }
+    }
+
+    async decryptSnapshot(snap, peerKey) {
+        const messages = [];
+        for (const doc of snap.docs) {
+            const data = doc.data();
+            let plaintext = '';
+            try {
+                plaintext = await this.crypto.decrypt(data.ciphertext, data.iv, peerKey);
+            } catch (e) {
+                plaintext = '[unable to decrypt]';
+            }
+            messages.push({
+                id: doc.id,
+                senderId: data.senderId,
+                text: plaintext,
+                mine: data.senderId === this.uid,
+                ts: data.ts || 0,
+                createdAt: data.createdAt,
+                readBy: data.readBy || []
+            });
+        }
+        return messages;
+    }
+
+    // Real-time listener for the messages of the currently open conversation.
+    async listenToMessages(conversationId, callback) {
+        this.stopMessagesListener();
+        const convRef = this.db.collection(CONFIG.FIREBASE.COLLECTIONS.CONVERSATIONS).doc(conversationId);
+        const convDoc = await convRef.get();
+        if (!convDoc.exists) return;
+        const otherUid = this.otherParticipant(convDoc.data());
+        const peerKey = await this.getPeerPublicKey(otherUid);
+
+        this.messagesUnsub = convRef.collection('messages')
+            .orderBy('ts', 'asc')
+            .onSnapshot(async (snap) => {
+                const messages = await this.decryptSnapshot(snap, peerKey);
+                callback(messages);
+                this.markMessagesRead(conversationId, snap);
+            }, (err) => console.error('[Chat] messages listener error:', err));
+    }
+
+    stopMessagesListener() {
+        if (this.messagesUnsub) { try { this.messagesUnsub(); } catch (e) {} this.messagesUnsub = null; }
+    }
+
+    // Read receipts: add our uid to readBy of messages we didn't send.
+    async markMessagesRead(conversationId, snap) {
+        const convRef = this.db.collection(CONFIG.FIREBASE.COLLECTIONS.CONVERSATIONS).doc(conversationId);
+        const updates = [];
+        snap.docs.forEach((doc) => {
+            const data = doc.data();
+            if (data.senderId !== this.uid && !(data.readBy || []).includes(this.uid)) {
+                updates.push(
+                    convRef.collection('messages').doc(doc.id).update({
+                        readBy: firebase.firestore.FieldValue.arrayUnion(this.uid)
+                    }).catch(() => {})
+                );
+            }
+        });
+        if (updates.length) await Promise.all(updates);
+    }
+
+    listenToConversations(callback) {
+        this.stopConversationsListener();
+        this.conversationsUnsub = this.db.collection(CONFIG.FIREBASE.COLLECTIONS.CONVERSATIONS)
+            .where('participants', 'array-contains', this.uid)
+            .onSnapshot((snap) => {
+                const conversations = snap.docs
+                    .map(doc => ({ id: doc.id, ...doc.data() }))
+                    .sort((a, b) => (b.lastMessageAt?.seconds || 0) - (a.lastMessageAt?.seconds || 0));
+                callback(conversations);
+            }, (err) => console.error('[Chat] conversations listener error:', err));
+    }
+
+    stopConversationsListener() {
+        if (this.conversationsUnsub) { try { this.conversationsUnsub(); } catch (e) {} this.conversationsUnsub = null; }
+    }
+
+    listenToPeerPresence(uid, callback) {
+        this.stopPresenceListener();
+        this.presenceUnsub = this.db.collection(CONFIG.FIREBASE.COLLECTIONS.PRESENCE).doc(uid)
+            .onSnapshot((doc) => {
+                callback(doc.exists ? doc.data() : { online: false });
+            }, (err) => console.error('[Chat] presence listener error:', err));
+    }
+
+    stopPresenceListener() {
+        if (this.presenceUnsub) { try { this.presenceUnsub(); } catch (e) {} this.presenceUnsub = null; }
+    }
+
+    async teardown() {
+        this.stopMessagesListener();
+        this.stopConversationsListener();
+        this.stopPresenceListener();
+        if (this.uid) { await this.setPresence(false); }
+        this.ready = false;
+        this.uid = null;
+    }
+}
+
+// ============================================
 // IPTV APPS MANAGER - FIXED WITH FIREBASE SYNC
 // ============================================
 class IPTVAppsManager {
@@ -4097,6 +4685,7 @@ const xtreamManager = new FreeXtreamManager();
 const telegramManager = new TelegramManager();
 const ticketManager = new TicketManager();
 const iptvAppsManager = new IPTVAppsManager();
+const chatManager = new ChatManager();
 
 let debounceTimer;
 
@@ -4467,6 +5056,8 @@ function hideAllSections() {
     editTicketSection.style.display = 'none';
     document.getElementById('telegram-section').style.display = 'none';
     document.getElementById('system-settings-section').style.display = 'none';
+    const chatSection = document.getElementById('chat-section');
+    if (chatSection) chatSection.style.display = 'none';
 }
 
 function showTicketSection() {
@@ -5517,10 +6108,11 @@ document.getElementById('login-btn').addEventListener('click', async function() 
 document.getElementById('register-btn').addEventListener('click', async function() {
     const name = document.getElementById('register-name').value;
     const username = document.getElementById('register-username').value;
+    const email = document.getElementById('register-email').value;
     const password = document.getElementById('register-password').value;
     const confirm = document.getElementById('register-confirm').value;
 
-    if (!name || !username || !password) {
+    if (!name || !username || !email || !password) {
         notificationSystem.error('Error', 'Please fill in all fields', 3);
         return;
     }
@@ -5535,7 +6127,9 @@ document.getElementById('register-btn').addEventListener('click', async function
         return;
     }
 
-    const result = await userManager.register(name, username, password);
+    // Self-registration always creates a normal user; privileged roles are
+    // assigned by an admin/owner through the dedicated "add user" flow.
+    const result = await userManager.register(name, username, password, 'user', email);
 
     if (result.success) {
         notificationSystem.success('Success', 'Account created successfully! Please login.', 3);
@@ -5544,6 +6138,7 @@ document.getElementById('register-btn').addEventListener('click', async function
 
         document.getElementById('register-name').value = '';
         document.getElementById('register-username').value = '';
+        document.getElementById('register-email').value = '';
         document.getElementById('register-password').value = '';
         document.getElementById('register-confirm').value = '';
     } else {
@@ -5590,6 +6185,11 @@ document.getElementById('forgot-btn').addEventListener('click', async function()
 
 // Logout
 document.getElementById('header-logout-btn').addEventListener('click', function() {
+    if (typeof chatManager !== 'undefined' && chatManager.isReady()) {
+        chatManager.teardown();
+    }
+    chatUI.activeConversationId = null;
+    chatUI.activePeerUid = null;
     userManager.logout();
     ticketManager.currentUser = null;
     notificationSystem.info('Logged Out', 'You have been logged out', 3);
@@ -5635,6 +6235,214 @@ document.getElementById('free-xtream-card').addEventListener('click', function()
 
 document.getElementById('ticket-system-card').addEventListener('click', function() {
     showTicketSection();
+});
+
+document.getElementById('chat-system-card').addEventListener('click', function() {
+    showChatSection();
+});
+
+// ============================================
+// PRIVATE CHAT (E2EE) — UI CONTROLLER
+// ============================================
+const chatUI = {
+    activeConversationId: null,
+    activePeerUid: null,
+    conversationsCache: [],
+    peerNames: new Map()
+};
+
+async function showChatSection() {
+    hideAllSections();
+    document.getElementById('chat-section').style.display = 'block';
+    document.getElementById('back-to-dashboard-btn').style.display = 'flex';
+
+    if (!firebaseManager.getCurrentUid()) {
+        notificationSystem.error('Chat unavailable', 'Sign in with an email account to use the encrypted chat', 4);
+        return;
+    }
+
+    const result = await chatManager.init();
+    if (!result.success) {
+        notificationSystem.error('Chat error', result.message || 'Could not initialise chat', 4);
+        return;
+    }
+
+    chatManager.listenToConversations(renderConversationsList);
+}
+
+async function renderConversationsList(conversations) {
+    chatUI.conversationsCache = conversations;
+    const list = document.getElementById('conversations-list');
+    list.innerHTML = '';
+
+    if (!conversations.length) {
+        list.innerHTML = `<div class="chat-empty small"><p>No conversations yet</p></div>`;
+        return;
+    }
+
+    for (const conv of conversations) {
+        const otherUid = chatManager.otherParticipant(conv);
+        const label = await resolvePeerLabel(otherUid);
+        const item = document.createElement('div');
+        item.className = 'conversation-item' + (conv.id === chatUI.activeConversationId ? ' active' : '');
+        item.dataset.conversationId = conv.id;
+
+        const avatar = document.createElement('div');
+        avatar.className = 'conversation-avatar';
+        avatar.textContent = (label || '?').charAt(0).toUpperCase();
+
+        const meta = document.createElement('div');
+        meta.className = 'conversation-meta';
+        const nameEl = document.createElement('div');
+        nameEl.className = 'conversation-name';
+        nameEl.textContent = label;
+        meta.appendChild(nameEl);
+
+        item.appendChild(avatar);
+        item.appendChild(meta);
+        item.addEventListener('click', () => openConversation(conv.id, otherUid, label));
+        list.appendChild(item);
+    }
+}
+
+async function resolvePeerLabel(uid) {
+    if (!uid) return 'Unknown';
+    if (chatUI.peerNames.has(uid)) return chatUI.peerNames.get(uid);
+    let label = uid.substring(0, 8);
+    try {
+        const doc = await firebaseManager.db.collection(CONFIG.FIREBASE.COLLECTIONS.USERS).doc(uid).get();
+        if (doc.exists) {
+            const data = doc.data();
+            label = data.name || data.username || data.email || label;
+        }
+    } catch (e) {}
+    chatUI.peerNames.set(uid, label);
+    return label;
+}
+
+async function openConversation(conversationId, peerUid, label) {
+    chatUI.activeConversationId = conversationId;
+    chatUI.activePeerUid = peerUid;
+
+    document.querySelectorAll('.conversation-item').forEach(el => {
+        el.classList.toggle('active', el.dataset.conversationId === conversationId);
+    });
+
+    document.getElementById('chat-empty').style.display = 'none';
+    document.getElementById('chat-main-header').style.display = 'flex';
+    document.getElementById('chat-compose').style.display = 'flex';
+    document.getElementById('chat-peer-name').textContent = label || await resolvePeerLabel(peerUid);
+
+    await chatManager.listenToMessages(conversationId, renderMessages);
+    chatManager.listenToPeerPresence(peerUid, renderPeerPresence);
+}
+
+function renderMessages(messages) {
+    const container = document.getElementById('chat-messages');
+    container.innerHTML = '';
+
+    if (!messages.length) {
+        const empty = document.createElement('div');
+        empty.className = 'chat-empty small';
+        empty.innerHTML = '<p>No messages yet — say hello 👋</p>';
+        container.appendChild(empty);
+        return;
+    }
+
+    messages.forEach(msg => {
+        const bubble = document.createElement('div');
+        bubble.className = 'chat-bubble ' + (msg.mine ? 'mine' : 'theirs');
+
+        // 🔒 Decrypted plaintext is inserted via textContent to prevent XSS.
+        const textEl = document.createElement('div');
+        textEl.className = 'chat-bubble-text';
+        textEl.textContent = msg.text;
+        bubble.appendChild(textEl);
+
+        const metaEl = document.createElement('div');
+        metaEl.className = 'chat-bubble-meta';
+        const time = msg.ts ? new Date(msg.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+        if (msg.mine) {
+            const readByOther = (msg.readBy || []).some(uid => uid !== chatManager.uid);
+            metaEl.textContent = `${time} ${readByOther ? '✓✓' : '✓'}`;
+        } else {
+            metaEl.textContent = time;
+        }
+        bubble.appendChild(metaEl);
+
+        container.appendChild(bubble);
+    });
+
+    container.scrollTop = container.scrollHeight;
+}
+
+function renderPeerPresence(presence) {
+    const dot = document.getElementById('chat-presence-dot');
+    const text = document.getElementById('chat-presence-text');
+    const online = !!(presence && presence.online);
+    dot.classList.toggle('online', online);
+    text.textContent = online ? 'online now' : 'offline';
+}
+
+async function startNewConversation() {
+    const emailInput = document.getElementById('chat-new-email');
+    const email = emailInput.value.trim();
+    if (!email) {
+        notificationSystem.error('Error', 'Enter the recipient email', 3);
+        return;
+    }
+
+    const found = await chatManager.findUserByEmail(email);
+    if (!found.success) {
+        notificationSystem.error('Not found', found.message, 3);
+        return;
+    }
+
+    const peerUid = found.profile.uid || found.profile.id;
+    const result = await chatManager.createConversation(peerUid);
+    if (!result.success) {
+        notificationSystem.error('Error', result.message, 3);
+        return;
+    }
+
+    emailInput.value = '';
+    const label = found.profile.name || found.profile.username || found.profile.email || peerUid;
+    chatUI.peerNames.set(peerUid, label);
+    openConversation(result.id, peerUid, label);
+}
+
+async function sendChatMessage() {
+    if (!chatUI.activeConversationId) {
+        notificationSystem.error('Error', 'Open a conversation first', 3);
+        return;
+    }
+    const input = document.getElementById('chat-input');
+    const text = input.value;
+    if (!text.trim()) return;
+
+    const result = await chatManager.sendMessage(chatUI.activeConversationId, text);
+    if (result.success) {
+        input.value = '';
+    } else {
+        notificationSystem.error('Not sent', result.message, 3);
+    }
+}
+
+document.getElementById('chat-new-btn').addEventListener('click', startNewConversation);
+document.getElementById('chat-new-email').addEventListener('keydown', function(e) {
+    if (e.key === 'Enter') startNewConversation();
+});
+document.getElementById('chat-send-btn').addEventListener('click', sendChatMessage);
+document.getElementById('chat-input').addEventListener('keydown', function(e) {
+    if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        sendChatMessage();
+    }
+});
+
+// Mark the user offline when leaving/closing the tab.
+window.addEventListener('beforeunload', () => {
+    if (chatManager.isReady()) chatManager.setPresence(false);
 });
 
 document.getElementById('iptv-apps-card').addEventListener('click', function() {
@@ -5730,12 +6538,13 @@ document.getElementById('addModalCancel').addEventListener('click', function() {
 document.getElementById('addModalSave').addEventListener('click', async function() {
     const name = document.getElementById('add-user-name').value;
     const username = document.getElementById('add-user-username').value;
+    const email = document.getElementById('add-user-email').value;
     const password = document.getElementById('add-user-password').value;
     const confirm = document.getElementById('add-user-confirm').value;
     const selectedRole = document.querySelector('#add-role-selector .role-option.selected');
     const role = selectedRole ? selectedRole.dataset.role : 'user';
 
-    if (!name || !username || !password) {
+    if (!name || !username || !email || !password) {
         notificationSystem.error('Error', 'All fields are required', 3);
         return;
     }
@@ -5745,7 +6554,7 @@ document.getElementById('addModalSave').addEventListener('click', async function
         return;
     }
 
-    const result = await userManager.register(name, username, password, role);
+    const result = await userManager.register(name, username, password, role, email);
 
     if (result.success) {
         notificationSystem.success('Success', 'User created successfully', 3);
@@ -5753,6 +6562,7 @@ document.getElementById('addModalSave').addEventListener('click', async function
 
         document.getElementById('add-user-name').value = '';
         document.getElementById('add-user-username').value = '';
+        document.getElementById('add-user-email').value = '';
         document.getElementById('add-user-password').value = '';
         document.getElementById('add-user-confirm').value = '';
 
